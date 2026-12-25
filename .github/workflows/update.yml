@@ -27,6 +27,9 @@ jobs:
           python-version: '3.12'
       - run: pip install -r updater/requirements.txt
       - run: python updater/build.py
+        env:   # 경제지표용 무료 API 키. 없어도 시세 갱신은 됩니다
+          FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
+          ECOS_API_KEY: ${{ secrets.ECOS_API_KEY }}
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
         with:
