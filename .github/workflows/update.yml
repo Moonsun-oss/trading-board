@@ -1,0 +1,42 @@
+name: 시세 갱신과 배포
+on:
+  schedule:
+    - cron: '17 22 * * 1-5'   # 한국 시간 화~토 07:17, 미국장 마감 후
+    - cron: '47 7 * * 1-5'    # 한국 시간 월~금 16:47, 국내장 마감 후
+  workflow_dispatch:
+  push:
+    branches: [main]
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+concurrency:
+  group: update
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - run: pip install -r updater/requirements.txt
+      - run: python updater/build.py
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: public
+      - id: deploy
+        uses: actions/deploy-pages@v5
+      # 60일간 변경이 없으면 GitHub가 예약 실행을 끄므로 실행 기록을 남긴다
+      - name: 실행 기록 저장
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add status/last-run.txt
+          git diff --cached --quiet || (git commit -m '갱신 기록' && git pull --rebase && git push)
