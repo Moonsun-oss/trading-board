@@ -1,5 +1,5 @@
 """시세를 받아 public/data.json, pool.json, s/*.json 을 만든다. 못 받은 값은 만들지 않는다."""
-import csv,json,math,os,shutil,sys,time,urllib.request
+import collections,csv,json,math,os,shutil,sys,tempfile,time
 from datetime import datetime,timedelta,timezone
 from zoneinfo import ZoneInfo
 import numpy as np,pandas as pd,yfinance as yf
@@ -9,6 +9,7 @@ KST=ZoneInfo('Asia/Seoul');NY=ZoneInfo('America/New_York')
 NOW=datetime.now(timezone.utc)
 if os.environ.get('BUILD_NOW'):NOW=datetime.fromisoformat(os.environ['BUILD_NOW'])   # 시험용
 
+yf.set_tz_cache_location(tempfile.mkdtemp())
 def ysym(mk,code):return code.replace('.','-') if mk=='US' else code+('.KS' if mk=='KOSPI' else '.KQ')
 def last_done(mk):
     """장이 끝난 가장 최근 날짜(그날 장이 아직 안 끝났으면 전날까지만 인정)"""
@@ -33,7 +34,7 @@ def fetch(sym_mk):
         if attempt:print(f'다시 시도 {attempt}: {len(todo)}개');time.sleep(20*attempt)
         for i in range(0,len(todo),100):
             b=todo[i:i+100]
-            try:r=yf.download(b,period='2y',interval='1d',auto_adjust=False,actions=False,group_by='ticker',threads=4,progress=False)
+            try:r=yf.download(b,period='2y',interval='1d',auto_adjust=False,actions=False,group_by='ticker',threads=4 if len(b)>40 else False,progress=False)
             except Exception as e:print('받기 실패',repr(e)[:120]);continue
             if r is None or not len(r):continue
             have=set(r.columns.get_level_values(0))
@@ -43,18 +44,43 @@ def fetch(sym_mk):
                     if f is not None:out[s]=f
             time.sleep(1)
     return out
-def fear_greed():
-    try:
-        q=urllib.request.Request('https://production.dataviz.cnn.io/index/fearandgreed/current',headers={'User-Agent':'trading-board-updater/1.0','Accept':'application/json'})
-        j=json.load(urllib.request.urlopen(q,timeout=20));s=float(j['score'])
-        if not 0<=s<=100:return None
-        t=datetime.fromisoformat(j['timestamp'].replace('Z','+00:00'))
-        if NOW-t>timedelta(days=5):return None
-        f=lambda k:round(float(j[k]),1) if j.get(k) is not None else None
-        return dict(s=round(s,1),prev=f('previous_close'),w=f('previous_1_week'),m=f('previous_1_month'),at=t.astimezone(KST).strftime('%Y-%m-%d %H:%M'))
-    except Exception as e:print('공포·탐욕 지수 확인 불가:',repr(e)[:120]);return None
+def catch_up(P,sym_mk):
+    """일별 표에 최근 거래일이 아직 없으면, Yahoo가 함께 주는 '마지막 정규장 시세'로 그날을 채운다.
+    시각이 확인된 실제 값만 쓰고, 중간에 빠진 거래일이 있으면 채우지 않는다."""
+    n=0
+    for s,mk in sym_mk.items():
+        f=P.get(s)
+        if f is None or f.index[-1]>=last_done(mk) or np.busday_count(f.index[-1],last_done(mk))<1:continue
+        try:
+            t=yf.Ticker(s);t.history(period='5d',interval='1d',auto_adjust=False);m=t.get_history_metadata()
+            w=m.get('regularMarketTime');c=m.get('regularMarketPrice')
+            if w is None or not c:continue
+            w=pd.Timestamp(w,unit='s',tz='UTC') if isinstance(w,(int,float)) else pd.Timestamp(w)
+            d=w.tz_convert(NY if mk=='US' else KST).strftime('%Y-%m-%d')
+            if not f.index[-1]<d<=last_done(mk) or np.busday_count(f.index[-1],d)!=1:continue
+            g=lambda k,o:float(m[k]) if m.get(k) else o
+            f.loc[d]=[max(g('regularMarketDayHigh',c),c),min(g('regularMarketDayLow',c),c),float(c),g('regularMarketVolume',np.nan)];n+=1
+        except Exception as e:print('마지막 시세 확인 실패',s,repr(e)[:80])
+    if n:print(f'마지막 정규장 시세로 최근 거래일을 채운 항목 {n}개')
+def mood_index(ix,us):
+    """자체 심리 지수 0~100. CNN 지수가 아니다. 다섯 항목(최근 1년 안에서의 위치)의 평균이며 네 개 이상 있어야 계산한다."""
+    pct=lambda x:x.rolling(252,min_periods=120).apply(lambda a:(a<=a[-1]).mean()*100,raw=True)
+    c={k:f.c for k,f in ix.items()};L=[];sp=c['^GSPC'];rd=lambda a,b:(a/a.shift(20)-b/b.shift(20)).dropna()
+    al=lambda x:x.reindex(sp.index,method='ffill',limit=3)
+    L.append(pct(sp/sp.rolling(125).mean()))
+    if '^VIX' in c:v=al(c['^VIX']);L.append(pct(-(v/v.rolling(50).mean())))
+    if 'TLT' in c:L.append(pct(rd(sp,al(c['TLT']))))
+    if 'HYG' in c and 'LQD' in c:L.append(pct(rd(al(c['HYG']),al(c['LQD']))))
+    if len(us)>=100:
+        A=pd.DataFrame({k:f.c for k,f in us.items()}).reindex(sp.index);m=A.rolling(50).mean();ok=A.notna()&m.notna()
+        L.append(((A>m)&ok).sum(axis=1)/ok.sum(axis=1).where(ok.sum(axis=1)>=100)*100)
+    M=pd.concat([x.reindex(sp.index) for x in L],axis=1);z=M.mean(axis=1).where(M.notna().sum(axis=1)>=4)
+    if pd.isna(z.iloc[-1]) and len(z)>1 and pd.notna(z.iloc[-2]):z=z.iloc[:-1]
+    if pd.isna(z.iloc[-1]):print('자체 심리 지수 확인 불가: 항목 부족');return None
+    g=lambda n:None if len(z)<=n or pd.isna(z.iloc[-1-n]) else round(float(z.iloc[-1-n]),1)
+    return dict(s=g(0),prev=g(1),w=g(5),m=g(21),at=z.index[-1],n=int(M.loc[z.index[-1]].notna().sum()))
 
-IX={'^KS11':'KOSPI','^KQ11':'KOSDAQ','KRW=X':'KOSPI','^GSPC':'US','^IXIC':'US','^VIX':'US','DX-Y.NYB':'US','^TNX':'US'}
+IX={'^KS11':'KOSPI','^KQ11':'KOSDAQ','KRW=X':'KOSPI','^GSPC':'US','^IXIC':'US','^VIX':'US','DX-Y.NYB':'US','^TNX':'US','TLT':'US','HYG':'US','LQD':'US'}
 def market(ix,fg):
     def val(s,nd=2):
         f=ix.get(s)
@@ -103,10 +129,18 @@ def main():
     ix=fetch(IX)
     for s in('^KS11','^KQ11','^GSPC','^IXIC'):
         if s not in ix or len(ix[s])<200:sys.exit(f'지수 {s} 자료를 받지 못해 중단합니다. 기존 앱은 그대로 유지됩니다.')
-    mk,env,sent=market(ix,fear_greed())
     core=[r for r in T if r['group']!='검색용'];pool=[r for r in T if r['group']=='검색용']
-    px=fetch({ysym(r['market'],r['code']):r['market'] for r in core})
-    ref={'US':mk['us']['d'],'KOSPI':mk['kr']['d'],'KOSDAQ':mk['kr']['d']}
+    cs={ysym(r['market'],r['code']):r['market'] for r in core}
+    px=fetch(cs);catch_up(ix,{k:v for k,v in IX.items() if k!='KRW=X'});catch_up(px,cs)
+    pp=fetch({ysym(r['market'],r['code']):r['market'] for r in pool})
+    # 기준일은 기본 종목 다수가 가진 마지막 거래일. 지수 자료가 하루 늦어도 종목 배포를 막지 않는다
+    ref={}
+    for n,ms,i in(('국내',('KOSPI','KOSDAQ'),'^KS11'),('해외',('US',),'^GSPC')):
+        k=collections.Counter(px[x].index[-1] for x,m in cs.items() if m in ms and x in px)
+        print(f'{n} 종목 마지막 날짜 {dict(k)}, 지수 {ix[i].index[-1]}')
+        for m in ms:ref[m]=k.most_common(1)[0][0] if k else ix[i].index[-1]
+    usf={k:f for k,f in {**px,**pp}.items() if not k.endswith(('.KS','.KQ'))}
+    mk,env,sent=market(ix,mood_index(ix,usf));mk['kr']['d']=ref['KOSPI'];mk['us']['d']=ref['US']
     def one(r,P):
         f=P.get(ysym(r['market'],r['code']))
         if f is None or len(f)<21:return None
@@ -121,14 +155,15 @@ def main():
         z=one(r,px);C.append(z) if z else miss.append(r['name'])
     fresh=sum(z['d']==ref[z['k']] for z in C)
     print(f'기본 종목 {len(C)}/{len(core)}, 기준일 일치 {fresh}');
-    if len(miss)>max(3,len(core)*.1) or fresh<len(core)*.8:sys.exit('기본 종목 자료가 너무 많이 빠져 중단합니다: '+', '.join(miss))
-    pp=fetch({ysym(r['market'],r['code']):r['market'] for r in pool});P=[z for z in(one(r,pp) for r in pool) if z]
+    if len(miss)>max(3,len(core)*.1):sys.exit('기본 종목 자료가 너무 많이 빠져 중단합니다: '+', '.join(miss))
+    if fresh<len(core)*.8:sys.exit('기본 종목의 마지막 날짜가 제각각이라 중단합니다: '+', '.join(f"{z['n']} {z['d']}" for z in C if z['d']!=ref[z['k']]))
+    P=[z for z in(one(r,pp) for r in pool) if z]
     print(f'검색용 종목 {len(P)}/{len(pool)}')
     J=lambda o:json.dumps(clean(o),ensure_ascii=False,separators=(',',':'),allow_nan=False)
     sd=os.path.join(PUB,'s');shutil.rmtree(sd,ignore_errors=True);os.makedirs(sd)
     for z in P:open(os.path.join(sd,z['t']+'.json'),'w',encoding='utf-8').write(J(z))
     open(os.path.join(PUB,'pool.json'),'w',encoding='utf-8').write(J([{k:z[k] for k in('t','n','k','d','s','j')} for z in P]))
-    cal={'KR':list(ix['^KS11'].index[-200:]),'US':list(ix['^GSPC'].index[-200:])}
+    cal={'KR':sorted(set().union(*[px[k].index for k,m in cs.items() if m!='US' and k in px],ix['^KS11'].index))[-200:],'US':sorted(set().union(*[px[k].index for k,m in cs.items() if m=='US' and k in px],ix['^GSPC'].index))[-200:]}
     at=NOW.astimezone(KST).isoformat(timespec='minutes')
     open(os.path.join(PUB,'data.json'),'w',encoding='utf-8').write(J(dict(at=at,mk=mk,cal=cal,core=C,miss=miss)))
     os.makedirs(os.path.join(ROOT,'status'),exist_ok=True)
