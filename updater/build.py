@@ -4,6 +4,7 @@ from datetime import datetime,timedelta,timezone
 from zoneinfo import ZoneInfo
 import numpy as np,pandas as pd,yfinance as yf
 from engine import calc,idxs,clean
+import econ
 ROOT=os.path.dirname(os.path.dirname(os.path.abspath(__file__)));PUB=os.path.join(ROOT,'public')
 KST=ZoneInfo('Asia/Seoul');NY=ZoneInfo('America/New_York')
 NOW=datetime.now(timezone.utc)
@@ -162,10 +163,11 @@ def main():
     J=lambda o:json.dumps(clean(o),ensure_ascii=False,separators=(',',':'),allow_nan=False)
     sd=os.path.join(PUB,'s');shutil.rmtree(sd,ignore_errors=True);os.makedirs(sd)
     for z in P:open(os.path.join(sd,z['t']+'.json'),'w',encoding='utf-8').write(J(z))
-    open(os.path.join(PUB,'pool.json'),'w',encoding='utf-8').write(J([{k:z[k] for k in('t','n','k','d','s','j')} for z in P]))
-    cal={'KR':sorted(set().union(*[px[k].index for k,m in cs.items() if m!='US' and k in px],ix['^KS11'].index))[-200:],'US':sorted(set().union(*[px[k].index for k,m in cs.items() if m=='US' and k in px],ix['^GSPC'].index))[-200:]}
+    open(os.path.join(PUB,'pool.json'),'w',encoding='utf-8').write(J([{k:z[k] for k in('t','n','k','d','s','j','p','g','rsi','tr','macd','vr','av','pos','rr')} for z in P]))
+    cal={'KR':sorted(set().union(*[px[k].index for k,m in cs.items() if m!='US' and k in px],ix['^KS11'].index))[-320:],'US':sorted(set().union(*[px[k].index for k,m in cs.items() if m=='US' and k in px],ix['^GSPC'].index))[-320:]}
     at=NOW.astimezone(KST).isoformat(timespec='minutes')
     open(os.path.join(PUB,'data.json'),'w',encoding='utf-8').write(J(dict(at=at,mk=mk,cal=cal,core=C,miss=miss)))
+    econ.write(PUB,NOW.astimezone(KST))
     os.makedirs(os.path.join(ROOT,'status'),exist_ok=True)
     open(os.path.join(ROOT,'status','last-run.txt'),'w',encoding='utf-8').write(f"{at} 국내 {mk['kr']['d']} 해외 {mk['us']['d']} 기본 {len(C)}/{len(core)} 검색 {len(P)}/{len(pool)}\n")
     print('완료',at,mk['kr']['d'],mk['us']['d'])
