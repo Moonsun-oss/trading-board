@@ -33,7 +33,7 @@ This product uses the FRED® API but is not endorsed or certified by the Federal
 - 조건은 그 기기에 저장됩니다. 자료는 `public/pool.json`이며 매일 갱신 때 함께 만들어집니다.
 
 ## 점수 성적표 (백테스팅)
-- "종합" 탭에서 지난 약 5년 동안 점수와 매수 판단이 시장 평균보다 나았는지 봅니다.
+- "종합" 탭에서 지난 약 5년 동안 점수와 "지표 강함" 표시가 시장 평균보다 나았는지 봅니다.
 - 갱신 때 `updater/backtest.py`가 한 달에 한 번, 또는 `engine.py`나 `backtest.py`가 바뀌면 다시 계산합니다. 그날은 갱신이 10~20분쯤 더 걸립니다.
 - 20분을 넘기거나 실패하면 건너뛰고 3일 뒤 다시 시도합니다. 시세 배포는 그대로 됩니다.
 

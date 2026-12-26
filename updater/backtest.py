@@ -50,7 +50,7 @@ def sim(o,h,l,c,i,e,st,T,cost):
 G={}
 def work(t):
     """한 종목의 모든 시점: [(날짜, 점수, 판단, 5·20·60일 수익률), ...], [(신호일, 결과), ...]"""
-    from engine import calc
+    from engine import calc,STRONG
     mk,f=G['px'][t];sd=side(mk);D=G['dates'][sd];idx={d:i for i,d in enumerate(f.index)}
     g=f.copy();g.loc[g.v<=0,'v']=np.nan;o,h,l,c=(f[k].values for k in'ohlc');n=len(c)
     r=np.r_[0,c[1:]/c[:-1]-1];bad=np.abs(r)>.31 if sd=='kr' else (r>2)|(r<-.75)   # 가격제한폭을 넘는 변동은 분할 등 자료 오류로 본다
@@ -64,7 +64,7 @@ def work(t):
         en=o[i+1] if o[i+1]>0 else None;fw=[]
         for q in HZ:fw.append(c[i+q]/en-1 if en and i+q<n and cb[i+q]==cb[i] else np.nan)
         R.append((d,z['s'],z['j'],*fw))
-        if '매수' in z['j'] and i>busy:
+        if z['j'] in STRONG and i>busy:
             e=min(i+WAIT+HOLD+2,n-1)
             if cb[e]!=cb[i]:continue
             x=sim(o,h,l,c,i,z['e'],z['st'],z['T'],COST[sd])
@@ -76,15 +76,26 @@ def work(t):
 def tstat(x):
     x=np.asarray(x,float);x=x[~np.isnan(x)]
     return None if len(x)<8 or x.std(ddof=1)==0 else float(x.mean()/(x.std(ddof=1)/np.sqrt(len(x))))
+def boot(num,den,block=7,B=4000,seed=7):
+    """거래 결과(시장과의 차이)의 신뢰도. num/den: 신호일 순서대로 (차이×투입액 합, 투입액 합).
+    같은 때 산 종목은 함께 오르내리고 보유 기간도 겹치므로, 거래 하나하나가 아니라 이웃한 신호일 묶음(약 70거래일)을 통째로 다시 뽑는다."""
+    num,den=np.asarray(num,float),np.asarray(den,float);n=len(num)
+    if n<block*8 or den.sum()<=0:return None
+    g=np.random.default_rng(seed);k=int(np.ceil(n/block));ix=(g.integers(0,n,(B,k))[:,:,None]+np.arange(block))%n
+    ix=ix.reshape(B,-1)[:,:n];D=den[ix].sum(1);e=num[ix].sum(1)[D>0]/D[D>0];est=num.sum()/den.sum();se=e.std(ddof=1)*np.sqrt(k/(k-1))
+    if not se>0:return None
+    q=2.25+2.6/k                    # 묶음 수가 적은 만큼 넓게 잡은 95% 구간
+    return est,est/se,est-q*se,est+q*se
 def stats(g):
     p=lambda x:None if pd.isna(x) else round(float(x)*100,2)
     return dict(n=int(len(g)),r=[p(g[f'r{q}'].mean()) for q in HZ],x=[p(g[f'x{q}'].mean()) for q in HZ],med=p(g.r20.median()),win=p((g.r20.dropna()>0).mean()) if g.r20.notna().any() else None)
 def summary(sd,rows,trades,ew):
+    from engine import STRONG
     f=pd.DataFrame(rows,columns=['d','s','j']+[f'r{q}' for q in HZ])
     if len(f)<500:return None
     for q in HZ:f[f'x{q}']=f[f'r{q}']-f.groupby('d')[f'r{q}'].transform('mean')      # 같은 날 같은 시장 평균과의 차이
-    grp=np.select([f.j.str.contains('매수'),f.j=='관망'],['매수 판단','관망'],'매도 판단')
-    buy=f[grp=='매수 판단'];per=buy.dropna(subset=['x20']).groupby('d').x20.mean().sort_index()
+    grp=np.select([f.j.isin(STRONG),f.j=='중립'],['지표 강함','중립'],'지표 약함')
+    buy=f[grp=='지표 강함'];per=buy.dropna(subset=['x20']).groupby('d').x20.mean().sort_index()
     allD=sorted(f.d.unique());alt=[per.reindex(allD[a::2]) for a in(0,1)]          # 20일 구간이 겹치지 않게 하나 걸러 본다
     ts=[t for t in map(tstat,alt) if t is not None]
     ic=f.dropna(subset=['r20']).groupby('d')[['s','r20']].apply(lambda g:g.s.rank().corr(g.r20.rank()) if len(g)>=20 else np.nan).dropna()
@@ -92,7 +103,7 @@ def summary(sd,rows,trades,ew):
     for k,g in buy.groupby(buy.d.str[:4]):
         if g.x20.notna().any():y.append(dict(y=k,n=int(g.x20.notna().sum()),r=round(float(g.r20.mean())*100,2),x=round(float(g.x20.mean())*100,2)))
     out=dict(frm=allD[0],to=allD[-1],dates=len(allD),n=len(f),bands=[dict(k=nm,**stats(f[(f.s>=a)&(f.s<b)])) for a,b,nm in BANDS],
-      judge=[dict(k=k,**stats(f[grp==k])) for k in('매수 판단','관망','매도 판단')],all=stats(f),
+      judge=[dict(k=k,**stats(f[grp==k])) for k in('지표 강함','중립','지표 약함')],all=stats(f),
       t=round(float(np.mean(ts)),2) if ts else None,pos=round(float((per>0).mean())*100) if len(per) else None,npos=int(len(per)),ic=round(float(ic.mean()),3) if len(ic) else None,years=y)
     T=pd.DataFrame(trades,columns=['d','r','a','b','w','u']);done=T.dropna(subset=['r']).copy()
     if len(done)>=30:
@@ -100,7 +111,8 @@ def summary(sd,rows,trades,ew):
         ok=done.m.notna();wa=lambda v:float((v[ok]*done.u[ok]).sum()/done.u[ok].sum())
         # 손실 거래일수록 2차까지 체결돼 돈이 더 들어간다. 거래 수로 평균하면 성적이 부풀려지므로 투입 금액으로 평균한다
         W,L=done.r[done.r>0],done.r[done.r<=0];pc=lambda x:None if pd.isna(x) else round(float(x)*100,2)
-        out['tr']=dict(sig=len(T),n=len(done),fill=round(len(done)/len(T)*100),win=pc((done.r>0).mean()),avg=pc(wa(done.r)),med=pc(done.r.median()),aw=pc(W.mean()),al=pc(L.mean()),mk=pc(wa(done.m)),worst=pc(done.r.min()),
+        E=done[ok].assign(x=(done.r-done.m)*done.u).groupby('d')[['x','u']].sum().reindex(allD,fill_value=0);last=E.index[E.u>0].max();E=E.loc[:last];bt=boot(E.x,E.u)
+        out['tr']=dict(sig=len(T),n=len(done),fill=round(len(done)/len(T)*100),win=pc((done.r>0).mean()),avg=pc(wa(done.r)),med=pc(done.r.median()),aw=pc(W.mean()),al=pc(L.mean()),mk=pc(wa(done.m)),**({} if bt is None else dict(dx=pc(bt[0]),t=round(bt[1],2),lo=pc(bt[2]),hi=pc(bt[3]))),worst=pc(done.r.min()),
           days=round(float(np.mean([np.busday_count(a,b) for a,b in zip(done.a,done.b)]))),why={k:round(v*100) for k,v in done.w.value_counts(normalize=True).items()})
     return out
 def run(px,ix,procs=None):

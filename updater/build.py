@@ -105,7 +105,7 @@ def market(ix,fg):
         if u:n=max(u,key=lambda n:r['ma'][n]);t.append(f"{n}일선({r['ma'][n]:,.0f})을 내주면 나빠집니다.")
         if len(t)==2:return ', '.join(t)
         return t[0].replace('좋아지고','좋아집니다.') if d else name+'가 '+t[0]
-    vd=lambda e:'매수 우위' if e>=13 else '중립' if e>=9 else '방어 우위'
+    vd=lambda e:'강세' if e>=13 else '중립' if e>=9 else '약세'
     K,Q,S=(idxs(ix[s].c.values) for s in('^KS11','^KQ11','^GSPC'))
     c=ix['^KS11'].c;vol=float(np.log(c/c.shift()).iloc[-20:].std()*math.sqrt(252)*100)
     fx=val('KRW=X');f=ix.get('KRW=X');fxd=f.c.iloc[-1]<f.c.iloc[-6] if f is not None and len(f)>6 else None

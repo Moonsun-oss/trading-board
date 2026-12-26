@@ -2,6 +2,7 @@
 import math
 import numpy as np, pandas as pd
 
+STRONG=('지표 매우 강함','지표 강함','반등 조짐')
 def clean(x):
     if isinstance(x,dict):return {k:clean(v) for k,v in x.items()}
     if isinstance(x,(list,tuple)):return [clean(v) for v in x]
@@ -33,8 +34,8 @@ def sig(x,h):
     s=np.sign(h[-4:]);
     if h[-1]>0 and (s[:-1]<=0).any(): return '골든크로스(최근 3일)'
     if h[-1]<0 and (s[:-1]>=0).any(): return '데드크로스(최근 3일)'
-    if h[-1]>0: return '매수 우위·확대' if h[-1]>h[-2] else '매수 우위·둔화'
-    return '매도 우위·둔화' if h[-1]>h[-2] else '매도 우위·확대'
+    if h[-1]>0: return '상승 우위·확대' if h[-1]>h[-2] else '상승 우위·둔화'
+    return '하락 우위·둔화' if h[-1]>h[-2] else '하락 우위·확대'
 def calc(t,name,mk,df,env,sent):
     """df: 날짜 인덱스, 열 h l c v (장이 끝난 날만)"""
     o={'mk':mk,'name':name}
@@ -100,7 +101,7 @@ def calc(t,name,mk,df,env,sent):
     st=max(e2-.7*a,p*.1);T1=min(Re[0][0],p+3*a);T2=min(Re[1][0],p+5*a);tb=['1차 저항('+Re[0][1]+')' if T1==Re[0][0] else '현재가+ATR 3배(저항이 멀어 상한 적용)','2차 저항('+Re[1][1]+')' if T2==Re[1][0] else '현재가+ATR 5배(저항이 멀어 상한 적용)']
     f=lambda x:tick(x,o['mk']);e1,e2,st,T1,T2=map(f,(e1,e2,st,T1,T2));avg=(e1+e2)/2
     lo=(st/avg-1)*100;g1=(T1/avg-1)*100;g2=(T2/avg-1)*100;rr=g1/-lo;rr2=g2/-lo
-    base='강한 매수 우위' if S>=80 else '분할 매수' if S>=65 else '관망' if S>=45 else '비중 축소' if S>=30 else '강한 매도 우위'
+    base='지표 매우 강함' if S>=80 else '지표 강함' if S>=65 else '중립' if S>=45 else '지표 약함' if S>=30 else '지표 매우 약함'
     v_,adj=base,''
     near=(Re[0][0]-p)/a
     if S>=65:
@@ -108,11 +109,11 @@ def calc(t,name,mk,df,env,sent):
         if n<60:w_.append(f'상장 후 거래일 {n}일로 중장기 지표 계산 불가')
         if rr<1.2:w_.append(f'1차 목표 손익비 {rr:.2f} (기준 1.2 미만)')
         if near<.6:w_.append(f'1차 저항선까지 ATR {near:.2f}배(기준 0.6배 미만)로 근접')
-        if w_:v_,adj='관망','점수 기준 '+base+' → 관망: '+', '.join(w_)
-        elif S>=80 and (rr<1.5 or near<1):v_,adj='분할 매수',f'점수 기준 강한 매수 우위 → 분할 매수: 1차 손익비 {rr:.2f}, 저항선까지 ATR {near:.2f}배로 추격 매수 여지가 작음'
+        if w_:v_,adj='중립','점수 기준 '+base+' → 중립: '+', '.join(w_)
+        elif S>=80 and (rr<1.5 or near<1):v_,adj='지표 강함',f'점수 기준 지표 매우 강함 → 지표 강함: 1차 손익비 {rr:.2f}, 저항선까지 ATR {near:.2f}배로 더 오를 여지가 작음'
     elif S<45:
         if (p-Su[0][0])/a<=1 and hasM and h[-1]>h[-2] and p>A[5] and len(R)>1 and R[-1]>R[-2] and rr>=1.5:
-            v_,adj='분할 매수',f'점수 기준 {base} → 분할 매수 검토: 1차 지지 근접 + MACD·RSI 반등 신호 + 손익비 {rr:.2f}'
+            v_,adj='반등 조짐',f'점수 기준 {base} → 반등 조짐: 1차 지지 근접 + MACD·RSI 반등 신호 + 손익비 {rr:.2f}'
     T=lambda q:None if not A[q] else p>A[q]
     sh='상승' if p>A[5] and p>A[20] else '하락' if p<A[5] and p<A[20] else '혼조'
     mi='확인 불가' if not A[60] else '상승' if p>A[60] and A[20]>A[60] else '하락' if p<A[60] and A[20]<A[60] else '혼조'
@@ -132,8 +133,8 @@ def calc(t,name,mk,df,env,sent):
     rk.append((1,f'1차 지지({f(Su[0][0]):,}) 이탈 시 하락 폭 확대 가능'))
     risk=sorted(rk,key=lambda x:-x[0])[0][1]
     if n<60: risk=f'상장 {n}거래일째로 과거 데이터가 부족하고, 하루 변동폭(ATR)이 주가의 {a/p*100:.1f}%'
-    inv=f"종가 {st:,} 이탈" if v_ in('강한 매수 우위','분할 매수','관망') else f"종가 {T1:,} 상향 돌파"
-    inv+=' 또는 '+(f'20일선({f(A[20]):,}) 이탈과 MACD 음전환 동시 발생' if v_ in('강한 매수 우위','분할 매수') else f'거래량 1.5배 이상을 동반한 {T1:,} 돌파(상향 무효)' if v_=='관망' else 'MACD 골든크로스와 20일선 회복 동시 발생')
+    inv=f"종가 {st:,} 이탈" if v_ in(*STRONG,'중립') else f"종가 {T1:,} 상향 돌파"
+    inv+=' 또는 '+(f'20일선({f(A[20]):,}) 이탈과 MACD 음전환 동시 발생' if v_ in STRONG else f'거래량 1.5배 이상을 동반한 {T1:,} 돌파(상향 무효)' if v_=='중립' else 'MACD 골든크로스와 20일선 회복 동시 발생')
     q=lambda x,d=2:None if x is None or (isinstance(x,float) and math.isnan(x)) else (round(float(x)) if o['mk']!='US' and d==2 else round(float(x),d))
     lastv=df.v.iloc[-1]
     return clean(dict(t=t,n=o['name'],k=mk,d=df.index[-1],p=q(p),g=round((c[-1]/c[-2]-1)*100,2),v=None if pd.isna(lastv) else int(lastv),fd=full.index[-1],fv=int(vl) if vl else None,av=int(av) if av else None,vr=None if vr is None else round(float(vr),2),avn=int(len(w)),
