@@ -4,7 +4,7 @@ from datetime import datetime,timedelta,timezone
 from zoneinfo import ZoneInfo
 import numpy as np,pandas as pd,yfinance as yf
 from engine import calc,idxs,clean
-import backtest,econ
+import backtest,econ,extra
 ROOT=os.path.dirname(os.path.dirname(os.path.abspath(__file__)));PUB=os.path.join(ROOT,'public')
 KST=ZoneInfo('Asia/Seoul');NY=ZoneInfo('America/New_York')
 NOW=datetime.now(timezone.utc)
@@ -127,6 +127,9 @@ def market(ix,fg):
       text=pos('S&P 500',S).replace('S&P 500는','S&P 500은')+(f" VIX는 {vix['p']:.1f}로 "+('안정적입니다.' if vix['p']<20 else '높은 편입니다.') if vix else '')+(f" 10년물 금리는 {tnx['p']:.2f}%로 "+('부담스러운 수준입니다.' if tnx['p']>=4.5 else '중간 수준입니다.' if tnx['p']>=4 else '부담이 덜합니다.') if tnx else '')+' '+flip('S&P 500',S).replace('S&P 500가','S&P 500이'))
     return dict(kr=kr,us=u),env,{'KOSPI':ks,'KOSDAQ':ks,'US':us}
 
+def back(z):
+    """21·63·250거래일 전과 비교한 수익률(%)"""
+    c=z['c'];return {k:round((c[-1]/c[-1-n]-1)*100,1) if len(c)>n and c[-1-n] else None for k,n in(('m1',21),('m3',63),('y1',250))}
 def tickers():
     T=[r for r in csv.DictReader(open(os.path.join(ROOT,'tickers.csv'),encoding='utf-8-sig')) if r['code'].strip()]
     for r in T:
@@ -172,13 +175,14 @@ def main():
     J=lambda o:json.dumps(clean(o),ensure_ascii=False,separators=(',',':'),allow_nan=False)
     sd=os.path.join(PUB,'s');shutil.rmtree(sd,ignore_errors=True);os.makedirs(sd)
     for z in P:open(os.path.join(sd,z['t']+'.json'),'w',encoding='utf-8').write(J(z))
-    open(os.path.join(PUB,'pool.json'),'w',encoding='utf-8').write(J([{k:z[k] for k in('t','n','k','d','s','j','p','g','rsi','tr','macd','vr','av','pos','rr')} for z in P]))
+    open(os.path.join(PUB,'pool.json'),'w',encoding='utf-8').write(J([{k:z[k] for k in('t','n','k','d','s','j','p','g','rsi','tr','macd','vr','av','pos','rr')}|back(z) for z in P]))
     cal={'KR':sorted(set().union(*[px[k].index for k,m in cs.items() if m!='US' and k in px],ix['^KS11'].index))[-320:],'US':sorted(set().union(*[px[k].index for k,m in cs.items() if m=='US' and k in px],ix['^GSPC'].index))[-320:]}
     at=NOW.astimezone(KST).isoformat(timespec='minutes')
-    open(os.path.join(PUB,'data.json'),'w',encoding='utf-8').write(J(dict(at=at,mk=mk,cal=cal,core=C,miss=miss)))
+    open(os.path.join(PUB,'data.json'),'w',encoding='utf-8').write(J(dict(at=at,mk=mk,cal=cal,core=[z|back(z) for z in C],miss=miss)))
     econ.write(PUB,NOW.astimezone(KST))
     os.makedirs(os.path.join(ROOT,'status'),exist_ok=True)
     open(os.path.join(ROOT,'status','last-run.txt'),'w',encoding='utf-8').write(f"{at} 국내 {mk['kr']['d']} 해외 {mk['us']['d']} 기본 {len(C)}/{len(core)} 검색 {len(P)}/{len(pool)}\n")
+    extra.refresh(PUB)
     backtest.refresh(PUB,NOW)
     print('완료',at,mk['kr']['d'],mk['us']['d'])
 if __name__=='__main__':main()

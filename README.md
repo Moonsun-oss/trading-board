@@ -32,6 +32,11 @@ This product uses the FRED® API but is not endorsed or certified by the Federal
 - "스크리너" 탭에서 `tickers.csv`의 모든 종목을 점수, RSI, 추세, MACD, 거래량, 거래대금 등으로 거릅니다.
 - 조건은 그 기기에 저장됩니다. 자료는 `public/pool.json`이며 매일 갱신 때 함께 만들어집니다.
 
+## 2.0 화면 (`앱 주소/v2/`)
+- 1.0과 시세, 보유 종목, 가치평가 입력을 함께 씁니다. 마음에 들지 않으면 `public/v2` 폴더만 지우면 됩니다.
+- `updater/extra.py`가 자료를 따로 받습니다: 시가총액과 업종(Yahoo, 매일), 재무제표(미국 SEC, 국내 DART, 7일마다), 거장 13F(SEC, 3일마다), 과거 급락 수익률(Yahoo, 30일마다). 실패하면 전에 받은 자료를 그대로 씁니다.
+- 국내 재무제표에는 https://opendart.fss.or.kr 의 무료 인증키가 필요합니다. Secrets에 `DART_API_KEY`로 넣습니다. 없으면 국내 재무만 비어 있습니다.
+
 ## 점수 성적표 (백테스팅)
 - "종합" 탭에서 지난 약 5년 동안 점수와 "지표 강함" 표시가 시장 평균보다 나았는지 봅니다.
 - 갱신 때 `updater/backtest.py`가 한 달에 한 번, 또는 `engine.py`나 `backtest.py`가 바뀌면 다시 계산합니다. 그날은 갱신이 10~20분쯤 더 걸립니다.
