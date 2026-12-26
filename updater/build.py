@@ -4,7 +4,7 @@ from datetime import datetime,timedelta,timezone
 from zoneinfo import ZoneInfo
 import numpy as np,pandas as pd,yfinance as yf
 from engine import calc,idxs,clean
-import econ
+import backtest,econ
 ROOT=os.path.dirname(os.path.dirname(os.path.abspath(__file__)));PUB=os.path.join(ROOT,'public')
 KST=ZoneInfo('Asia/Seoul');NY=ZoneInfo('America/New_York')
 NOW=datetime.now(timezone.utc)
@@ -18,15 +18,15 @@ def last_done(mk):
     n=NOW.astimezone(z);d=n.date()
     if (n.hour,n.minute)<(h,m):d-=timedelta(days=1)
     return d.isoformat()
-def frame(x,mk):
+def frame(x,mk,op=False):
     x=x.dropna(subset=['Close'])
     if not len(x):return None
-    f=pd.DataFrame({'h':x['High'].values,'l':x['Low'].values,'c':x['Close'].values,'v':x['Volume'].values},index=[d.strftime('%Y-%m-%d') for d in x.index]).astype(float)
+    f=pd.DataFrame({'h':x['High'].values,'l':x['Low'].values,'c':x['Close'].values,'v':x['Volume'].values,**({'o':x['Open'].values} if op else {})},index=[d.strftime('%Y-%m-%d') for d in x.index]).astype(float)
     f=f[f.index<=last_done(mk)];f=f[~f.index.duplicated(keep='last')].sort_index()
     f=f[f.c>0]
     f['h']=f[['h','c']].max(axis=1);f['l']=f[['l','c']].min(axis=1)
     return f if len(f) else None
-def fetch(sym_mk):
+def fetch(sym_mk,start=None,op=False):
     """{심볼:시장} -> {심볼:DataFrame}. 100개씩 받고 빠진 것은 두 번까지 다시 시도"""
     out={}
     for attempt in range(3):
@@ -35,13 +35,13 @@ def fetch(sym_mk):
         if attempt:print(f'다시 시도 {attempt}: {len(todo)}개');time.sleep(20*attempt)
         for i in range(0,len(todo),100):
             b=todo[i:i+100]
-            try:r=yf.download(b,period='2y',interval='1d',auto_adjust=False,actions=False,group_by='ticker',threads=4 if len(b)>40 else False,progress=False)
+            try:r=yf.download(b,**(dict(start=start) if start else dict(period='2y')),interval='1d',auto_adjust=False,actions=False,group_by='ticker',threads=4 if len(b)>40 else False,progress=False)
             except Exception as e:print('받기 실패',repr(e)[:120]);continue
             if r is None or not len(r):continue
             have=set(r.columns.get_level_values(0))
             for s in b:
                 if s in have:
-                    f=frame(r[s],sym_mk[s])
+                    f=frame(r[s],sym_mk[s],op)
                     if f is not None:out[s]=f
             time.sleep(1)
     return out
@@ -63,7 +63,7 @@ def catch_up(P,sym_mk):
             f.loc[d]=[max(g('regularMarketDayHigh',c),c),min(g('regularMarketDayLow',c),c),float(c),g('regularMarketVolume',np.nan)];n+=1
         except Exception as e:print('마지막 시세 확인 실패',s,repr(e)[:80])
     if n:print(f'마지막 정규장 시세로 최근 거래일을 채운 항목 {n}개')
-def mood_index(ix,us):
+def mood_series(ix,us):
     """자체 심리 지수 0~100. CNN 지수가 아니다. 다섯 항목(최근 1년 안에서의 위치)의 평균이며 네 개 이상 있어야 계산한다."""
     pct=lambda x:x.rolling(252,min_periods=120).apply(lambda a:(a<=a[-1]).mean()*100,raw=True)
     c={k:f.c for k,f in ix.items()};L=[];sp=c['^GSPC'];rd=lambda a,b:(a/a.shift(20)-b/b.shift(20)).dropna()
@@ -76,10 +76,17 @@ def mood_index(ix,us):
         A=pd.DataFrame({k:f.c for k,f in us.items()}).reindex(sp.index);m=A.rolling(50).mean();ok=A.notna()&m.notna()
         L.append(((A>m)&ok).sum(axis=1)/ok.sum(axis=1).where(ok.sum(axis=1)>=100)*100)
     M=pd.concat([x.reindex(sp.index) for x in L],axis=1);z=M.mean(axis=1).where(M.notna().sum(axis=1)>=4)
+    return z,M
+def mood_at(zm,d=None):
+    z,M=zm;z=z if d is None else z.loc[:d]
+    if not len(z):return None
     if pd.isna(z.iloc[-1]) and len(z)>1 and pd.notna(z.iloc[-2]):z=z.iloc[:-1]
-    if pd.isna(z.iloc[-1]):print('자체 심리 지수 확인 불가: 항목 부족');return None
+    if pd.isna(z.iloc[-1]):
+        if d is None:print('자체 심리 지수 확인 불가: 항목 부족')
+        return None
     g=lambda n:None if len(z)<=n or pd.isna(z.iloc[-1-n]) else round(float(z.iloc[-1-n]),1)
     return dict(s=g(0),prev=g(1),w=g(5),m=g(21),at=z.index[-1],n=int(M.loc[z.index[-1]].notna().sum()))
+def mood_index(ix,us):return mood_at(mood_series(ix,us))
 
 IX={'^KS11':'KOSPI','^KQ11':'KOSDAQ','KRW=X':'KOSPI','^GSPC':'US','^IXIC':'US','^VIX':'US','DX-Y.NYB':'US','^TNX':'US','TLT':'US','HYG':'US','LQD':'US'}
 def market(ix,fg):
@@ -120,13 +127,15 @@ def market(ix,fg):
       text=pos('S&P 500',S).replace('S&P 500는','S&P 500은')+(f" VIX는 {vix['p']:.1f}로 "+('안정적입니다.' if vix['p']<20 else '높은 편입니다.') if vix else '')+(f" 10년물 금리는 {tnx['p']:.2f}%로 "+('부담스러운 수준입니다.' if tnx['p']>=4.5 else '중간 수준입니다.' if tnx['p']>=4 else '부담이 덜합니다.') if tnx else '')+' '+flip('S&P 500',S).replace('S&P 500가','S&P 500이'))
     return dict(kr=kr,us=u),env,{'KOSPI':ks,'KOSDAQ':ks,'US':us}
 
-def main():
+def tickers():
     T=[r for r in csv.DictReader(open(os.path.join(ROOT,'tickers.csv'),encoding='utf-8-sig')) if r['code'].strip()]
     for r in T:
         r['market']=r['market'].strip().upper();r['code']=r['code'].strip().upper()
         if r['market']!='US':r['code']=r['code'].zfill(6)     # 엑셀이 앞자리 0을 지워도 복구
         if r['market'] not in('US','KOSPI','KOSDAQ'):sys.exit(f"tickers.csv 의 market 값이 잘못됨: {r}")
-    seen=set();T=[r for r in T if not(r['code'] in seen or seen.add(r['code']))]
+    seen=set();return [r for r in T if not(r['code'] in seen or seen.add(r['code']))]
+def main():
+    T=tickers()
     ix=fetch(IX)
     for s in('^KS11','^KQ11','^GSPC','^IXIC'):
         if s not in ix or len(ix[s])<200:sys.exit(f'지수 {s} 자료를 받지 못해 중단합니다. 기존 앱은 그대로 유지됩니다.')
@@ -170,5 +179,6 @@ def main():
     econ.write(PUB,NOW.astimezone(KST))
     os.makedirs(os.path.join(ROOT,'status'),exist_ok=True)
     open(os.path.join(ROOT,'status','last-run.txt'),'w',encoding='utf-8').write(f"{at} 국내 {mk['kr']['d']} 해외 {mk['us']['d']} 기본 {len(C)}/{len(core)} 검색 {len(P)}/{len(pool)}\n")
+    backtest.refresh(PUB,NOW)
     print('완료',at,mk['kr']['d'],mk['us']['d'])
 if __name__=='__main__':main()
